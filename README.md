@@ -1,16 +1,14 @@
 # Local Proxy
 
-`local-proxy` یک پراکسی HTTP محلی و زنجیره‌ای (chained proxy) برای هدایت درخواست‌ها از طریق یک upstream proxy قابل تنظیم است. مقصد درخواست‌های HTTP می‌تواند بر اساس Profileهای فعال و Routeهای TOML بازنویسی شود. درخواست‌های `CONNECT` از Routing عبور نمی‌کنند و برای ایجاد Tunnel از همان upstream استفاده می‌شوند.
+`local-proxy` یک HTTP proxy محلی، قابل پیکربندی و مبتنی بر Profile است. درخواست‌های HTTP عادی از مسیر `upstream` عبور می‌کنند و درخواست‌های `CONNECT` از مسیر جداگانه‌ای برای برقراری TCP tunnel استفاده می‌کنند. Proxy به Origin اتصال مستقیم برقرار نمی‌کند.
 
-## نیازمندی‌ها
+Runtime با Python Standard Library پیاده‌سازی شده و به dependency خارجی در زمان اجرا نیاز ندارد. حداقل نسخهٔ Python برابر `3.11` است.
 
-- Python 3.11 یا جدیدتر
-- برای اجرای برنامه هیچ وابستگی Runtime خارجی لازم نیست؛ پیاده‌سازی Runtime از کتابخانه استاندارد Python استفاده می‌کند.
-- ساخت و نصب package از طریق `pyproject.toml` به backend بسته‌بندی `setuptools>=61` نیاز دارد. این نیازمندی، وابستگی زمان اجرا نیست.
+> نسخهٔ جاری پروژه و metadata بسته در `pyproject.toml` برابر `0.0.2` است.
 
-## نصب و اجرا
+## نصب و اجرای پایه
 
-در Windows، از ریشه پروژه می‌توانید یک virtual environment بسازید و package را نصب کنید:
+برای اجرای پروژه از Source checkout در Windows:
 
 ```powershell
 py -3.11 -m venv .venv
@@ -18,56 +16,119 @@ py -3.11 -m venv .venv
 python -m pip install .
 ```
 
-فرمان نصب از backend تعریف‌شده در `pyproject.toml` استفاده می‌کند. در این پروژه، نصب package در محیط آفلاین مستقلاً تأیید نشده است؛ اگر build backend در محیط موجود نباشد، باید آن را از منبع مورد تأیید خودتان فراهم کنید.
+پس از نصب موفق Package، Console Script با نام `local-proxy` در محیط نصب‌شده تعریف می‌شود. تعریف آن در `pyproject.toml` وجود دارد؛ در محیط فعلی این پروژه نصب آزمایشی Console Script انجام نشده است.
 
-پس از نصب، یک فایل پیکربندی قابل ویرایش در Current Working Directory بسازید. برنامه `config.example.toml` را خودکار بارگذاری نمی‌کند:
-
-```powershell
-Copy-Item config.example.toml config.toml
-```
-
-اجرای ماژول از checkout:
+برای اجرای مستقیم از Source checkout:
 
 ```powershell
 $env:PYTHONPATH = "src"
-python -m local_proxy --config config.toml
+python -m local_proxy --config .\config.toml
 ```
 
-اگر ترمینال Windows یا خروجی redirectشده از UTF-8 استفاده نمی‌کند، برای نمایش متن فارسی CLI این متغیر را نیز پیش از اجرا تنظیم کنید:
+در حالت نصب‌شده، مسیر قدیمی نیز قابل استفاده است:
 
 ```powershell
-$env:PYTHONUTF8 = "1"
+local-proxy --config .\config.toml
 ```
 
-پس از نصب، Console Script نیز در دسترس است:
+گزینهٔ `--config` مسیر فایل TOML را مشخص می‌کند. اگر این گزینه حذف شود، برنامه فایل `config.toml` را نسبت به Current Working Directory بارگذاری می‌کند. `config.example.toml` به‌صورت خودکار استفاده نمی‌شود و در صورت خطای Config، Listener ساخته نمی‌شود.
+
+## Named Proxy Instanceها
+
+هر Named Proxy Instance یک فایل مستقل با پسوند `.toml` در پوشهٔ `configs/` است. نام فایل بدون پسوند، نام Instance است؛ برای نمونه:
+
+```text
+configs/android-sdk.toml  ->  android-sdk
+```
+
+در Source checkout، مسیر پیش‌فرض `configs/` نسبت به ریشهٔ پروژه تعیین می‌شود و به Current Working Directory وابسته نیست. برای اجرای نصب‌شده، یا باید مسیر Config از ساختار قابل‌شناسایی Package در دسترس باشد یا Environment Variable زیر تنظیم شود:
 
 ```powershell
-local-proxy --config config.toml
+$env:LOCAL_PROXY_CONFIG_DIR = "C:\path\to\local-proxy-configs"
 ```
 
-گزینه `--config` مسیر فایل TOML را می‌گیرد. اگر حذف شود، برنامه `config.toml` را نسبت به Current Working Directory جست‌وجو می‌کند. نبود فایل یا Configuration نامعتبر باعث توقف پیش از ایجاد Listener می‌شود؛ هیچ fallback خودکاری به `config.example.toml` وجود ندارد.
+مقدار `LOCAL_PROXY_CONFIG_DIR` باید یک مسیر absolute باشد. مسیرهای نسبی یا مقدار خالی با خطای قابل‌فهم رد می‌شوند. فایل‌های Symlink و Config directoryای که Symlink باشد در Discovery استفاده نمی‌شوند.
 
-برای خروج، `Ctrl+C` را بزنید. سرور ابتدا تا ۳۰ ثانیه فرصت پایان طبیعی به workerهای فعال می‌دهد و سپس cancellation را فعال می‌کند.
+نام Instance باید با یک حرف یا رقم ASCII شروع شود و فقط شامل حروف و ارقام ASCII، `-` یا `_` باشد. Resolution نسبت به حروف بزرگ و کوچک insensitive است. برای مثال `Android-SDK` و `android-sdk` به یک نام منطقی اشاره می‌کنند. اگر چند فایل پس از lowercase یک نام منطقی داشته باشند، هیچ‌کدام به‌صورت خودکار انتخاب نمی‌شوند و Conflict گزارش می‌شود.
 
-## Configuration، Profile و Route
+## فرمان‌های CLI
 
-نمونه کامل و قابل ویرایش در [`config.example.toml`](config.example.toml) قرار دارد. در آن، `server` آدرس محلی برنامه و `upstream` آدرس پراکسی بالادستی را تعیین می‌کند. هر دو endpoint قابل تنظیم‌اند. `application.active_profiles` فهرست Profileهایی است که Routing به همان ترتیب بررسی می‌کند؛ نام Profileها در موتور Routing hard-code نشده‌اند.
+### نمایش Instanceها
 
-هر Profile می‌تواند چند Route داشته باشد. مقدار `priority` بزرگ‌تر زودتر بررسی می‌شود؛ در تساوی، ترتیب Profileهای فعال و سپس ترتیب تعریف Route در همان Profile ملاک است. تطبیق Host دقیق و بدون حساسیت به بزرگی حروف است و `path_prefix` حساس به بزرگی حروف باقی می‌ماند.
+```powershell
+python -m local_proxy list
+```
 
-نمونه کوتاه:
+یا پس از نصب:
+
+```powershell
+local-proxy list
+```
+
+`list` فایل‌های قابل‌کشف را پیدا می‌کند، Configهای بدون Conflict را اعتبارسنجی می‌کند و وضعیت `Valid` یا `Invalid` را نمایش می‌دهد. Conflictها با نام تمام فایل‌های درگیر گزارش می‌شوند و به `load_config()` ارسال نمی‌شوند.
+
+### اعتبارسنجی یک Instance
+
+```powershell
+python -m local_proxy validate android-sdk
+```
+
+این فرمان نام و مسیر Instance را Resolve و محتوای TOML را اعتبارسنجی می‌کند، اما `ProxyServer` یا Socket ایجاد نمی‌کند.
+
+### اجرای یک Instance
+
+```powershell
+python -m local_proxy run android-sdk
+```
+
+`run` مسیر Instance را Resolve می‌کند، Config را می‌خواند، Logging را تنظیم می‌کند و یک `ProxyServer` را در همان Process اجرا می‌کند. برای اجرای هم‌زمان چند Instance، آن‌ها را در Processهای مستقل و با `server.host` و `server.port` متفاوت اجرا کنید:
+
+```powershell
+python -m local_proxy run android-sdk
+python -m local_proxy run another-instance
+```
+
+### سازگاری با حالت قدیمی
+
+```powershell
+python -m local_proxy --config .\config.toml
+local-proxy --config .\config.toml
+```
+
+این حالت مستقیماً همان فایل Config را بارگذاری می‌کند و به Named Instance Registry وابسته نیست. اجرای بدون آرگومان نیز همین مسیر legacy را با `config.toml` در Current Working Directory حفظ می‌کند.
+
+Exit Codeهای اصلی:
+
+| وضعیت | Exit Code |
+| --- | ---: |
+| `list` بدون خطای Registry یا Conflict | `0`؛ حتی اگر یک یا چند Config نامعتبر به‌عنوان `Invalid` نمایش داده شوند |
+| `list` دارای Conflict | `1` |
+| اجرای موفق `validate` یا `run` تا پیش از شروع Runtime | `0` |
+| خطای Config، Registry، نام نامعتبر یا Instance ناموجود در `validate`، `run` یا حالت legacy | `2` |
+| خطای Runtime در اجرای Server | `1` |
+
+خطاهای مورد انتظار بدون Traceback به کاربر گزارش می‌شوند.
+
+## ساختار Configuration
+
+فایل [`config.example.toml`](config.example.toml) نمونهٔ کامل Schema را نشان می‌دهد و [`configs/android-sdk.toml`](configs/android-sdk.toml) نمونهٔ Named Instance عملیاتی Android SDK است.
+
+ساختار اصلی شامل بخش‌های زیر است:
+
+- `application`: فهرست `active_profiles` و `max_connections`
+- `server`: `host` و `port` مربوط به Listener محلی
+- `upstream`: `host` و `port` مربوط به Upstream Proxy
+- `timeouts`: مهلت خواندن Client، اتصال و I/O Upstream و Idle Tunnel
+- `limits`: محدودیت Headerها و اندازهٔ Buffer
+- `connect`: پورت‌های مجاز برای CONNECT
+- `logging`: `level`، `format = "json"` و `redact_headers`
+- `profiles`: Profileهای پویا و Routeهای هر Profile
+
+نمونهٔ حداقلی Profile و Route:
 
 ```toml
 [application]
-active_profiles = ["android-sdk", "example-assets"]
-
-[server]
-host = "127.0.0.1"
-port = 18081
-
-[upstream]
-host = "127.0.0.1"
-port = 18080
+active_profiles = ["android-sdk"]
 
 [profiles.android-sdk]
 enabled = true
@@ -76,44 +137,43 @@ enabled = true
 priority = 100
 match = { host = "dl.google.com", path_prefix = "/android/repository/" }
 rewrite = { scheme = "http", host = "redirector.gvt1.com", path_prefix = "/edgedl/android/repository/" }
-
-[profiles.example-assets]
-enabled = true
-
-[[profiles.example-assets.routes]]
-priority = 50
-match = { host = "assets.example.com", path_prefix = "/public/" }
-rewrite = { host = "mirror.example.net", path_prefix = "/assets/" }
 ```
 
-`android-sdk` و `example-assets` نام‌های نمونه‌اند و برای Proxy معنای ویژه ندارند. نمونه Android SDK صرفاً یک Route داده‌محور است؛ استفاده موفق آن به دسترسی upstream به مقصد بازنویسی‌شده بستگی دارد.
+Profileها نام اختصاصی در Engine ندارند. Route با `priority` بالاتر مقدم است؛ در تساوی، ترتیب `active_profiles` و سپس ترتیب تعریف Route تعیین‌کننده است. `rewrite.scheme` در نسخهٔ فعلی فقط `http` است.
 
-## استفاده با Android Studio و Every Proxy
-
-برای استفاده از Android Studio، Listener محلی این برنامه را اجرا کنید و در تنظیمات HTTP Proxy آن، Host و Port بخش `server` را وارد کنید؛ با مقادیر نمونه، این آدرس `127.0.0.1:18081` است. نام و محل دقیق تنظیم در رابط Android Studio ممکن است با نسخه آن تفاوت داشته باشد. این راهنما به معنی تأیید سازگاری همه نسخه‌ها یا همه انواع درخواست‌های IDE نیست.
-
-اگر Every Proxy در دستگاه شما یک HTTP proxy endpoint ارائه می‌دهد و رایانه به آن endpoint دسترسی شبکه دارد، می‌توانید Host و Port قابل دسترس آن دستگاه را در بخش `upstream` قرار دهید. در این حالت برنامه‌های رایانه به Listener محلی متصل می‌شوند و `local-proxy` درخواست‌ها را به Every Proxy می‌فرستد. از `127.0.0.1` برای upstream استفاده نکنید مگر اینکه سرویس واقعاً روی همان رایانه گوش دهد. این الگوی اتصال مستند شده است، اما سازگاری نسخه‌ای Every Proxy یا شبکه دستگاه در این پروژه آزمایش و تضمین نشده است.
+مقادیر پیش‌فرض در لایهٔ Config اعمال می‌شوند؛ از جمله Listener محلی `127.0.0.1:18081`، Upstream برابر `127.0.0.1:18080`، `allowed_ports = [443]` و تنظیمات JSON Logging. برای استفادهٔ عملی، مقدار Upstream را مطابق شبکهٔ خود تنظیم کنید.
 
 ## رفتار HTTP و CONNECT
 
-- درخواست HTTP عادی باید HTTP/1.1 و دارای absolute-form با scheme برابر `http` باشد. Route منطبق می‌تواند Host، Path Prefix و scheme مجاز `http` را بازنویسی کند. Query حفظ می‌شود و Redirectها توسط پراکسی دنبال نمی‌شوند؛ پاسخ upstream به Client برگردانده می‌شود.
-- درخواست عادی به Origin مستقیم وصل نمی‌شود؛ اتصال خروجی آن به endpoint بخش `upstream` انجام می‌شود.
-- `CONNECT` از Routing جداست. فقط Portهای فهرست‌شده در `connect.allowed_ports` پذیرفته می‌شوند و درخواست CONNECT فقط به upstream پیکربندی‌شده ارسال می‌شود. پس از پاسخ موفق، بایت‌ها به شکل Tunnel عبور می‌کنند.
-- برای HTTPS از `CONNECT` استفاده می‌شود. TLS payload تفسیر، رمزگشایی یا بازنویسی نمی‌شود و TLS interception/termination انجام نمی‌گیرد. در نتیجه Routeهای HTTP قادر به بازنویسی محتوای داخل Tunnel نیستند.
-- هر اتصال Client برای یک درخواست استفاده می‌شود و سپس بسته می‌شود؛ پشتیبانی از چند درخواست متوالی روی یک اتصال Client ارائه نمی‌شود.
+- HTTP عادی فقط با HTTP/1.1 و absolute-form با scheme برابر `http` پذیرفته می‌شود.
+- Routing بر اساس hostname و در صورت نیاز `path_prefix` انجام می‌شود؛ Query حفظ می‌شود.
+- Rewrite پس از انتخاب Route فقط یک‌بار انجام می‌شود.
+- Redirect توسط Proxy دنبال نمی‌شود و پاسخ به Client برگردانده می‌شود.
+- `CONNECT` وارد Routing نمی‌شود و فقط برای پورت‌های `connect.allowed_ports` مجاز است.
+- اتصال Upstream برای CONNECT از `upstream` تنظیم‌شده انجام می‌شود و اتصال مستقیم به Origin وجود ندارد.
+- پس از برقراری موفق Tunnel، دادهٔ TCP به‌صورت دوطرفه و bounded منتقل می‌شود و TLS داخل Tunnel تفسیر یا terminate نمی‌شود.
 
-## Logging و امنیت
+## Android Studio و Every Proxy
 
-Logging به شکل JSON و با Timestamp مبتنی بر UTC است. URL، Query و Body در لاگ ثبت نمی‌شوند. رویدادهای برنامه فقط فیلدهای مجاز و مشخص را می‌نویسند. Headerهای حساس مانند `Authorization`, `Proxy-Authorization`, `Cookie` و `Set-Cookie` در فهرست redaction پیش‌فرض هستند.
+برای Android Studio می‌توانید Listener مربوط به Instance Android SDK را به‌عنوان HTTP Proxy تنظیم کنید. نمونهٔ موجود از `127.0.0.1:18081` استفاده می‌کند و Upstream آن `127.0.0.1:18080` است؛ این پورت‌ها باید با محیط واقعی شما هماهنگ باشند.
 
-Listener نمونه فقط روی loopback (`127.0.0.1`) گوش می‌دهد. اگر `server.host` را به یک رابط شبکه‌ای تغییر دهید، نسخه فعلی احراز هویت Proxy ارائه نمی‌کند؛ Listener را فقط در شبکه مورد اعتماد و با سیاست‌های دسترسی مناسب در دسترس بگذارید. اطلاعات محرمانه را در Routeها، آدرس‌ها یا logهای سفارشی قرار ندهید.
+اگر Every Proxy یا ابزار مشابه یک HTTP Proxy در اختیار شبکه قرار می‌دهد، می‌توانید Host و Port آن را در بخش `upstream` قرار دهید و Client را به Listener محلی متصل کنید. سازگاری همهٔ نسخه‌ها و تنظیمات Every Proxy در این پروژه به‌صورت مستقل تضمین نشده است.
 
-## محدودیت‌های نسخه فعلی
+## Logging و ملاحظات امنیتی
 
-- پروتکل HTTP ورودی و پاسخ upstream در این نسخه HTTP/1.1 است؛ HTTP/2 پیاده‌سازی نشده است.
-- متدهای HTTP پشتیبانی‌شده محدودند و `101 Switching Protocols` پشتیبانی نمی‌شود. Trailerهای chunked در نسخه فعلی پذیرفته نمی‌شوند.
-- احراز هویت upstream یا Client در محدوده نسخه اول نیست.
-- Rewrite فقط برای درخواست HTTP عادی انجام می‌شود؛ `rewrite.scheme` در نسخه فعلی فقط می‌تواند `http` باشد.
-- `CONNECT` فقط Tunnel خام TCP است و فقط به Portهای مجاز پیکربندی‌شده اجازه داده می‌شود.
-- حل نام با `getaddrinfo` ممکن است از مهلت اتصال پیکربندی‌شده فراتر برود؛ مهلت فعلی نمی‌تواند resolver سیستم را هنگام اجرای مسدودکننده متوقف کند.
-- محدودیت تعداد اتصال، اندازه Header، buffer و timeout قابل تنظیم است؛ با این حال، این نسخه جایگزین یک Proxy احراز هویت‌شده یا سرویس عمومیِ در معرض اینترنت نیست.
+Logging به‌صورت JSON و با Timestamp در UTC تولید می‌شود. Query، URL کامل، Body و Payload مربوط به Tunnel در Log ثبت نمی‌شوند. Headerهای حساس مانند `Authorization`، `Proxy-Authorization`، `Cookie` و `Set-Cookie` به‌صورت پیش‌فرض redacted هستند.
+
+Listener را فقط روی شبکه‌ای قرار دهید که به آن اعتماد دارید؛ برای استفادهٔ محلی، `server.host = "127.0.0.1"` انتخاب مناسب‌تری است. نسخهٔ فعلی Authentication برای Client یا Upstream و hardening کامل یک Proxy عمومی را فراهم نمی‌کند.
+
+## عیب‌یابی و محدودیت‌های فعلی
+
+- اگر Instance پیدا نمی‌شود، نام فایل، پسوند `.toml` و مقدار absolute `LOCAL_PROXY_CONFIG_DIR` را بررسی کنید.
+- اگر Conflict گزارش شد، فقط یکی از فایل‌هایی را که نام منطقی یکسان دارند نگه دارید یا نام آن‌ها را تغییر دهید.
+- اگر `validate` خطا می‌دهد، ابتدا ساختار TOML، `application.active_profiles` و Schema بخش‌های Config را بررسی کنید.
+- اگر پورت Listener یا Upstream اشغال باشد، مقدار `server.port` یا `upstream.port` را بررسی کنید.
+- Runtime فعلی HTTP/1.1 را پشتیبانی می‌کند؛ HTTP/2 پیاده‌سازی نشده است.
+- `101 Switching Protocols` و Trailerهای HTTP در محدودهٔ نسخهٔ فعلی پشتیبانی نمی‌شوند.
+- `rewrite.scheme = "https"` در نسخهٔ فعلی معتبر نیست؛ HTTPS باید از مسیر CONNECT عبور کند.
+- Authentication، دنبال‌کردن Redirect و TLS interception در نسخهٔ فعلی ارائه نمی‌شوند.
+- `getaddrinfo()` ممکن است در شرایطی بیشتر از مهلت اتصال مسدود بماند؛ این محدودیت شناخته‌شدهٔ نسخهٔ فعلی است.
+- نبودن Config directory در Discovery به‌صورت Registry خالی گزارش می‌شود؛ برای اجرای نصب‌شده، تنظیم صریح `LOCAL_PROXY_CONFIG_DIR` روش قابل‌اتکاتری است.

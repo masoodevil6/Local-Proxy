@@ -7,7 +7,8 @@ import socket
 import threading
 import time
 from ._socket_io import CancelledIO, SocketReader, SocketWriter
-from .headers import (HTTPHeadError, RequestHead, _validate_connect_target,
+from .headers import (HTTPHeadError, RequestHead, _validate_connect_host,
+                      _validate_connect_target,
                       filter_hop_by_hop, read_response_head)
 from .models import ProxyConfig
 
@@ -74,10 +75,10 @@ def _authority(request: RequestHead) -> tuple[str, int, str]:
     if len(hosts) != 1:
         raise HTTPHeadError("یک header معتبر Host لازم است")
     try:
-        host, port = _validate_connect_target(hosts[0].encode("ascii"))
+        host, port = _validate_connect_host(hosts[0].encode("ascii"))
     except (UnicodeEncodeError, HTTPHeadError) as exc:
         raise HTTPHeadError("CONNECT Host معتبر نیست") from exc
-    if (host, port) != (target_host, target_port):
+    if host != target_host or (port is not None and port != target_port):
         raise HTTPHeadError("CONNECT Host با request-target مطابقت ندارد")
     host_text = f"[{target_host}]" if ":" in target_host else target_host
     return target_host, target_port, f"{host_text}:{target_port}"

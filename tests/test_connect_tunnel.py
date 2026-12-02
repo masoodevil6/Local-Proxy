@@ -128,6 +128,15 @@ class ConnectTunnelTests(unittest.TestCase):
     def test_success_status_299(self):
         self.assert_success_status(299)
 
+    def test_host_without_port_uses_port_from_connect_target(self):
+        self.request = replace(
+            self.request,
+            headers=(("Host", "EXAMPLE.COM"),
+                     ("Proxy-Authorization", "must-not-forward"),
+                     ("X-Private", "must-not-forward")),
+        )
+        self.assert_success_status(200)
+
     def test_disallowed_port_does_not_connect_upstream(self):
         self.config = replace(self.config, connect=replace(self.config.connect, allowed_ports=()))
         thread = self.start_tunnel()

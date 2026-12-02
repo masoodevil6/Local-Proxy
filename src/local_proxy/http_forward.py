@@ -191,6 +191,8 @@ def forward_http_transaction(client_socket: socket.socket, client_reader: Binary
     join_attempted = False
     main_join_failed = False
     stage = "request"
+    failure_code = None
+    request_diagnostics: dict[str, object] = {}
     started = time.monotonic()
     logger.info("request_started", extra={"request_id": request_id})
     try:
@@ -198,7 +200,8 @@ def forward_http_transaction(client_socket: socket.socket, client_reader: Binary
         if request_cancel is not original_cancel:
             reader.cancel = request_cancel
         try:
-            request = read_request_head(reader, config.limits)
+            request = read_request_head(reader, config.limits,
+                                        diagnostics=request_diagnostics)
             if request.method == "CONNECT":
                 return request
             routing = route_url(config, request.target)
@@ -206,18 +209,24 @@ def forward_http_transaction(client_socket: socket.socket, client_reader: Binary
             filter_hop_by_hop(request.headers)
             expectations = [value for name, value in request.headers if name.lower() == "expect"]
             if expectations and (len(expectations) != 1 or expectations[0].lower() != "100-continue"):
+                failure_code = "unsupported_expectation"
                 raise _TransactionError(417)
             if framing.trailer_declared:
+                failure_code = "request_trailer_unsupported"
                 raise _TransactionError(501)
         except HTTPHeadError as exc:
+            failure_code = exc.failure_code
             raise _TransactionError(exc.status_code) from exc
         except CancelledIO:
             raise
         except InvalidUrlError as exc:
+            failure_code = "invalid_http_url"
             raise _TransactionError(400) from exc
         except TimeoutError as exc:
+            failure_code = "request_read_timeout"
             raise _TransactionError(408) from exc
         except OSError as exc:
+            failure_code = "request_io_error"
             raise _TransactionError(400) from exc
 
         if routing.route is not None:
@@ -330,7 +339,15 @@ def forward_http_transaction(client_socket: socket.socket, client_reader: Binary
         logger.info("request_cancelled", extra={"request_id": request_id, "stage": stage})
     except Exception as exc:
         status = exc.status if isinstance(exc, _TransactionError) else 500
-        logger.info("request_failed", extra={"request_id": request_id, "stage": stage, "status": status})
+        log_fields: dict[str, object] = {
+            "request_id": request_id,
+            "stage": stage,
+            "status": status,
+        }
+        if stage == "request":
+            log_fields["failure_code"] = failure_code or "unclassified_request_error"
+            log_fields.update(request_diagnostics)
+        logger.info("request_failed", extra=log_fields)
         if decision["value"] != "final":
             try:
                 _write_all(client_writer, _head(f"HTTP/1.1 {status} {_REASONS[status]}",

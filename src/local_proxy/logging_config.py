@@ -16,6 +16,8 @@ _FIELD_ALLOWLIST = frozenset({
     "request_id", "status", "stage", "profile_name", "route_index", "upstream_status",
     "request_bytes", "response_bytes", "duration_seconds", "error_type", "reason",
     "host", "port", "active_profiles", "max_connections", "profile_count",
+    "failure_code", "method", "http_version", "target_kind", "host_count",
+    "host_port_present", "connect_authority_port_present", "authority_comparison",
 })
 
 

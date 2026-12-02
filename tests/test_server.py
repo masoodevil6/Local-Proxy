@@ -1,5 +1,7 @@
 """آزمون‌های lifecycle سرور با socketهای محلی و handlerهای کنترل‌شده."""
 
+import io
+import json
 import logging
 import socket
 import threading
@@ -12,6 +14,7 @@ from unittest.mock import patch
 from local_proxy._socket_io import SocketReader
 from local_proxy.config import load_config
 from local_proxy.headers import RequestHead, read_request_head
+from local_proxy.logging_config import JsonFormatter
 from local_proxy.server import ProxyServer
 
 
@@ -116,7 +119,7 @@ class ServerTests(unittest.TestCase):
             def __init__(self, sock, timeout, buffer_size, cancel=None):
                 super().__init__(sock, timeout, buffer_size, cancel)
                 self._buffer.extend(
-                    b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n"
+                    b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test\r\n\r\n"
                     b"\x16TLS!"
                 )
 
@@ -135,7 +138,7 @@ class ServerTests(unittest.TestCase):
              patch("local_proxy.server.forward_http_transaction", side_effect=fake_forward), \
              patch("local_proxy.server.handle_connect_tunnel", side_effect=fake_tunnel):
             client = self.connect_client()
-            client.sendall(b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n")
+            client.sendall(b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test\r\n\r\n")
             self.assert_client_closed(client)
 
         self.assertTrue(observed["same_reader"])
@@ -359,6 +362,39 @@ class ServerTests(unittest.TestCase):
             response.extend(part)
         self.assertIn(b"400 Bad Request", response)
         self.assert_client_closed(client)
+
+    def test_rejected_connect_is_logged_before_tunnel_dispatch(self):
+        output = io.StringIO()
+        handler = logging.StreamHandler(output)
+        handler.setFormatter(JsonFormatter())
+        self.logger.addHandler(handler)
+        server = self.make_server()
+        self.start_server()
+        with patch("local_proxy.server.handle_connect_tunnel") as tunnel:
+            client = self.connect_client()
+            client.sendall(
+                b"CONNECT dl.google.com:443 HTTP/1.1\r\n"
+                b"Host: other.example\r\n"
+                b"Authorization: fake-secret\r\n\r\n"
+            )
+            response = receive_head(client)
+            self.assertIn(b"HTTP/1.1 400 Bad Request", response)
+            self.assert_client_closed(client)
+            tunnel.assert_not_called()
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        failure = next(record for record in records if record["event"] == "request_failed")
+        self.assertEqual(failure["failure_code"], "connect_authority_mismatch")
+        self.assertEqual(failure["method"], "CONNECT")
+        self.assertEqual(failure["target_kind"], "connect_authority")
+        self.assertEqual(failure["host_count"], 1)
+        self.assertFalse(failure["host_port_present"])
+        self.assertTrue(failure["connect_authority_port_present"])
+        self.assertEqual(failure["authority_comparison"], "mismatch")
+        self.assertNotIn("connect_started", [record["event"] for record in records])
+        rendered = output.getvalue()
+        self.assertNotIn("dl.google.com", rendered)
+        self.assertNotIn("other.example", rendered)
+        self.assertNotIn("fake-secret", rendered)
 
     def test_real_http_transaction_closes_its_upstream_and_server_closes_client(self):
         upstream_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

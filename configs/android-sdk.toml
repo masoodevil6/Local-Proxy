@@ -1,0 +1,38 @@
+[application]
+active_profiles = ["android-sdk"]
+max_connections = 100
+
+[server]
+host = "127.0.0.1"
+port = 18081
+
+[upstream]
+host = "127.0.0.1"
+port = 18080
+
+[timeouts]
+client_read_seconds = 90
+upstream_connect_seconds = 20
+upstream_io_seconds = 90
+tunnel_idle_seconds = 300
+
+[limits]
+max_header_bytes = 65536
+max_header_count = 100
+stream_buffer_bytes = 65536
+
+[connect]
+allowed_ports = [443]
+
+[logging]
+level = "INFO"
+format = "json"
+redact_headers = ["authorization", "proxy-authorization", "cookie", "set-cookie"]
+
+[profiles.android-sdk]
+enabled = true
+
+[[profiles.android-sdk.routes]]
+priority = 100
+match = { host = "dl.google.com", path_prefix = "/android/repository/" }
+rewrite = { scheme = "http", host = "redirector.gvt1.com", path_prefix = "/edgedl/android/repository/" }

@@ -1,6 +1,7 @@
 """آزمون transaction با socket محلی واقعی و بدون upstream خارجی."""
 
 import io
+import json
 import logging
 import select
 import socket
@@ -14,6 +15,7 @@ from unittest.mock import patch
 from local_proxy._socket_io import CancelledIO, SocketReader, SocketWriter
 from local_proxy.config import load_config
 from local_proxy.http_forward import forward_http_transaction
+from local_proxy.logging_config import JsonFormatter
 from local_proxy.streaming import BodyFramingError
 
 
@@ -152,6 +154,75 @@ class ForwardIntegrationTests(unittest.TestCase):
                 _connect(self.config, cancel)
         getaddrinfo.assert_not_called()
         socket_factory.assert_not_called()
+
+    def test_rejected_connect_logs_safe_parser_diagnostics(self):
+        from local_proxy import http_forward
+
+        output = io.StringIO()
+        diagnostic_logger = logging.Logger("diagnostic-forward-test")
+        diagnostic_logger.setLevel(logging.INFO)
+        handler = logging.StreamHandler(output)
+        handler.setFormatter(JsonFormatter())
+        diagnostic_logger.addHandler(handler)
+        self.logger = diagnostic_logger
+        self.client.sendall(
+            b"CONNECT dl.google.com:443 HTTP/1.1\r\n"
+            b"Host: other.example\r\n"
+            b"Authorization: fake-secret\r\n"
+            b"Cookie: fake-cookie\r\n\r\n"
+        )
+        with patch.object(http_forward, "_connect") as connect:
+            thread = self.start_proxy()
+            self.finish(thread)
+            connect.assert_not_called()
+
+        response = receive_head(self.client)
+        self.assertIn(b"HTTP/1.1 400 Bad Request", response)
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        failure = next(record for record in records if record["event"] == "request_failed")
+        self.assertEqual(failure["stage"], "request")
+        self.assertEqual(failure["status"], 400)
+        self.assertEqual(failure["failure_code"], "connect_authority_mismatch")
+        self.assertEqual(failure["method"], "CONNECT")
+        self.assertEqual(failure["http_version"], "HTTP/1.1")
+        self.assertEqual(failure["target_kind"], "connect_authority")
+        self.assertEqual(failure["host_count"], 1)
+        self.assertFalse(failure["host_port_present"])
+        self.assertTrue(failure["connect_authority_port_present"])
+        self.assertEqual(failure["authority_comparison"], "mismatch")
+        rendered = output.getvalue()
+        for secret in ("dl.google.com", "other.example", "fake-secret", "fake-cookie", "CONNECT "):
+            self.assertNotIn(secret, rendered)
+
+    def test_invalid_absolute_url_logs_fixed_failure_code_without_url(self):
+        from local_proxy import http_forward
+
+        output = io.StringIO()
+        diagnostic_logger = logging.Logger("diagnostic-url-test")
+        diagnostic_logger.setLevel(logging.INFO)
+        handler = logging.StreamHandler(output)
+        handler.setFormatter(JsonFormatter())
+        diagnostic_logger.addHandler(handler)
+        self.logger = diagnostic_logger
+        self.client.sendall(
+            b"GET http://example.com/private?token=do-not-log%ZZ HTTP/1.1\r\n"
+            b"Host: example.com\r\n\r\n"
+        )
+        with patch.object(http_forward, "_connect") as connect:
+            thread = self.start_proxy()
+            self.finish(thread)
+            connect.assert_not_called()
+
+        response = receive_head(self.client)
+        self.assertIn(b"HTTP/1.1 400 Bad Request", response)
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        failure = next(record for record in records if record["event"] == "request_failed")
+        self.assertEqual(failure["failure_code"], "invalid_http_url")
+        self.assertEqual(failure["method"], "GET")
+        self.assertEqual(failure["target_kind"], "absolute_http")
+        rendered = output.getvalue()
+        for secret in ("example.com", "/private", "token=", "do-not-log"):
+            self.assertNotIn(secret, rendered)
 
     def test_get_routing_and_response_content_length(self):
         self.client.sendall(b"GET http://dl.google.com/android/repository/a?secret=token HTTP/1.1\r\n"

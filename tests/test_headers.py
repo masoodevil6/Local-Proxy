@@ -16,8 +16,9 @@ class HeadParsingTests(unittest.TestCase):
     def setUp(self):
         self.limits = LimitsConfig(4096, 100, 128)
 
-    def request(self, value, limits=None):
-        return read_request_head(io.BytesIO(value), limits or self.limits)
+    def request(self, value, limits=None, *, diagnostics=None):
+        return read_request_head(io.BytesIO(value), limits or self.limits,
+                                 diagnostics=diagnostics)
 
     def response(self, value, limits=None):
         return read_response_head(io.BytesIO(value), limits or self.limits)
@@ -46,6 +47,72 @@ class HeadParsingTests(unittest.TestCase):
         for line in lines:
             with self.subTest(line=line), self.assertRaises(HTTPHeadError):
                 self.request(line + b"\r\nHost: example.com\r\n\r\n")
+
+    def test_request_failure_codes_are_stable(self):
+        cases = (
+            (b"broken\r\n\r\n", "invalid_request_line"),
+            (b"GET http://example.com/ HTTP/1.0\r\nHost: example.com\r\n\r\n",
+             "unsupported_http_version"),
+            (b"GET https://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+             "unsupported_request_target_form"),
+            (b"GET http://example.com/\xff HTTP/1.1\r\nHost: example.com\r\n\r\n",
+             "invalid_request_target_characters"),
+            (b"GET http://example.com/ HTTP/1.1\nHost: example.com\r\n\r\n",
+             "invalid_line_ending"),
+            (b"GET http://example.com/ HTTP/1.1\r\nBad Name: x\r\n\r\n",
+             "invalid_header_name"),
+            (b"GET http://example.com/ HTTP/1.1\r\nX: bad\x01value\r\n\r\n",
+             "invalid_header_value"),
+            (b"GET http://example.com/ HTTP/1.1\r\n folded\r\n\r\n",
+             "obsolete_line_folding"),
+            (b"CONNECT example.com HTTP/1.1\r\nHost: example.com\r\n\r\n",
+             "invalid_connect_authority"),
+            (b"GET http://example.com/ HTTP/1.1\r\n\r\n",
+             "host_count_invalid"),
+            (b"GET http://example.com/ HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n",
+             "host_count_invalid"),
+            (b"GET http://example.com/ HTTP/1.1\r\nHost:\r\n\r\n",
+             "host_value_empty"),
+            (b"CONNECT example.com:443 HTTP/1.1\r\nHost: [bad]\r\n\r\n",
+             "invalid_connect_host"),
+            (b"CONNECT example.com:443 HTTP/1.1\r\nHost: other.example:443\r\n\r\n",
+             "connect_authority_mismatch"),
+        )
+        for request, expected_code in cases:
+            with self.subTest(failure_code=expected_code):
+                with self.assertRaises(HTTPHeadError) as caught:
+                    self.request(request)
+                self.assertEqual(caught.exception.failure_code, expected_code)
+
+    def test_connect_failure_metadata_contains_structure_only(self):
+        diagnostics = {}
+        request = (b"CONNECT example.com:443 HTTP/1.1\r\n"
+                   b"Host: other.example\r\nAuthorization: confidential\r\n\r\n")
+        with self.assertRaises(HTTPHeadError) as caught:
+            self.request(request, diagnostics=diagnostics)
+        self.assertEqual(caught.exception.failure_code, "connect_authority_mismatch")
+        self.assertEqual(diagnostics, {
+            "method": "CONNECT",
+            "http_version": "HTTP/1.1",
+            "target_kind": "connect_authority",
+            "host_count": 1,
+            "host_port_present": False,
+            "connect_authority_port_present": True,
+            "authority_comparison": "mismatch",
+        })
+        self.assertNotIn("other.example", repr(diagnostics))
+        self.assertNotIn("confidential", repr(diagnostics))
+
+    def test_connect_authority_comparison_metadata(self):
+        matching = {}
+        self.request(b"CONNECT example.com:443 HTTP/1.1\r\nHost: EXAMPLE.COM:0443\r\n\r\n",
+                     diagnostics=matching)
+        self.assertEqual(matching["authority_comparison"], "match")
+        mismatching = {}
+        request = b"CONNECT example.com:443 HTTP/1.1\r\nHost: other.example:443\r\n\r\n"
+        with self.assertRaises(HTTPHeadError):
+            self.request(request, diagnostics=mismatching)
+        self.assertEqual(mismatching["authority_comparison"], "mismatch")
 
     def test_unsupported_method_has_501(self):
         for method, target in ((b"PATCH", b"/relative"), (b"get", b"http://example.com/")):
@@ -89,8 +156,18 @@ class HeadParsingTests(unittest.TestCase):
                 self.assertEqual(head.target, target.decode("ascii"))
                 self.assertEqual(head.headers, (("Host", host.decode("ascii")),))
 
+    def test_connect_host_without_port_matches_target_hostname(self):
+        cases = ((b"example.com:443", b"EXAMPLE.COM"),
+                 (b"192.0.2.1:443", b"192.0.2.1"),
+                 (b"[2001:db8::1]:443", b"[2001:0DB8:0:0:0:0:0:1]"))
+        for target, host in cases:
+            with self.subTest(target=target, host=host):
+                head = self.request(b"CONNECT " + target + b" HTTP/1.1\r\nHost: " +
+                                    host + b"\r\n\r\n")
+                self.assertEqual(head.target, target.decode("ascii"))
+
     def test_connect_host_mismatch_or_invalid(self):
-        for host in (b"other.example:443", b"example.com:444", b"example.com",
+        for host in (b"other.example:443", b"other.example", b"example.com:444",
                      b"user@example.com:443", b"example.com:abc", b"[bad]:443",
                      b"example.com:0", b"example.com:65536", b"example.com:443/path",
                      b"example.com.:443", b"example.com:443\xff"):
@@ -172,6 +249,7 @@ class FramingTests(unittest.TestCase):
                 with self.assertRaises(HTTPHeadError) as caught:
                     request_body_framing("POST", (("Content-Length", value),))
                 self.assertEqual(caught.exception.status_code, 400)
+                self.assertEqual(caught.exception.failure_code, "content_length_digit_limit")
                 conversion.assert_not_called()
 
     def test_response_content_length(self):
@@ -201,8 +279,12 @@ class FramingTests(unittest.TestCase):
         for value in ("-1", "+1", "", "1, 1", "1.0", "１２", "1 2"):
             with self.subTest(value=value), self.assertRaises(HTTPHeadError):
                 request_body_framing("POST", (("Content-Length", value),))
-        with self.assertRaises(HTTPHeadError):
+        with self.assertRaises(HTTPHeadError) as caught:
+            request_body_framing("POST", (("Content-Length", "-1"),))
+        self.assertEqual(caught.exception.failure_code, "invalid_content_length")
+        with self.assertRaises(HTTPHeadError) as caught:
             request_body_framing("POST", (("Content-Length", "1"), ("content-length", "1")))
+        self.assertEqual(caught.exception.failure_code, "ambiguous_body_framing")
 
     def test_transfer_encoding(self):
         self.assertEqual(request_body_framing("PUT", (("Transfer-Encoding", "ChUnKeD"),)),
@@ -210,6 +292,9 @@ class FramingTests(unittest.TestCase):
         for value in ("gzip", "gzip, chunked", "chunked, chunked", "", "chunked;foo=bar"):
             with self.subTest(value=value), self.assertRaises(HTTPHeadError):
                 request_body_framing("PUT", (("Transfer-Encoding", value),))
+        with self.assertRaises(HTTPHeadError) as caught:
+            request_body_framing("PUT", (("Transfer-Encoding", "gzip"),))
+        self.assertEqual(caught.exception.failure_code, "unsupported_transfer_encoding")
         with self.assertRaises(HTTPHeadError):
             request_body_framing("PUT", (("Transfer-Encoding", "chunked"), ("transfer-encoding", "chunked")))
 
@@ -251,3 +336,6 @@ class FramingTests(unittest.TestCase):
         for value in ("foo,,bar", "", "bad name", "café"):
             with self.subTest(value=value), self.assertRaises(HTTPHeadError):
                 filter_hop_by_hop((("Connection", value),))
+        with self.assertRaises(HTTPHeadError) as caught:
+            filter_hop_by_hop((("Connection", "bad name"),))
+        self.assertEqual(caught.exception.failure_code, "invalid_connection_header")
